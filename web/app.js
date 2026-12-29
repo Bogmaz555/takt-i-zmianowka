@@ -474,7 +474,7 @@
     render();
   }
 
-  fetch('/config.json', { cache: 'no-cache' })
+  fetch((window.location && window.location.pathname && window.location.pathname.includes('/web/')) ? '../config.json' : './config.json', { cache: 'no-cache' })
     .then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();

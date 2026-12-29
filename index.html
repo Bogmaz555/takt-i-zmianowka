@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kalkulator taktu linii i obłożenia zmianowego</title>
+  <link rel="stylesheet" href="./web/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <h1 id="app-title">Kalkulator taktu linii i obłożenia zmianowego</h1>
+    <p class="tagline" id="app-tagline">Takt, wydajność pakowania i paletyzacji oraz decyzja: przyspieszyć linię czy dołożyć zmianę</p>
+  </header>
+
+  <main class="layout">
+    <section class="panel inputs-panel no-print" aria-labelledby="inputs-heading">
+      <h2 id="inputs-heading">Założenia</h2>
+      <div id="validation-errors" class="errors" role="alert" hidden></div>
+      <form id="calc-form" novalidate autocomplete="off">
+        <fieldset>
+          <legend>Cel produkcyjny</legend>
+          <div class="field">
+            <span id="mode-label">Jednostka celu</span>
+            <div class="segmented" role="radiogroup" aria-labelledby="mode-label">
+              <label><input type="radio" name="targetMode" value="pcs_shift"> szt./zmianę</label>
+              <label><input type="radio" name="targetMode" value="cartons_day" checked> kartony/dobę</label>
+            </div>
+          </div>
+          <label class="field">
+            <span>Cel produkcyjny, <b id="target-unit">kartony/dobę</b></span>
+            <input type="number" name="targetValue" min="0" step="any" inputmode="decimal" value="5000">
+          </label>
+          <p class="hint" id="target-note"></p>
+          <dl class="conversion" id="conversion" aria-live="polite" aria-label="Przeliczenie celu na żywo"></dl>
+        </fieldset>
+
+        <fieldset>
+          <legend>Opakowanie i paleta</legend>
+          <label class="field">
+            <span>Liczba sztuk w kartonie</span>
+            <input type="number" name="piecesPerCarton" min="1" step="1" inputmode="numeric" value="12">
+          </label>
+          <label class="field">
+            <span>Liczba kartonów w warstwie</span>
+            <input type="number" name="cartonsPerLayer" min="1" step="1" inputmode="numeric" value="8">
+          </label>
+          <label class="field">
+            <span>Liczba warstw na palecie</span>
+            <input type="number" name="layersPerPallet" min="1" step="1" inputmode="numeric" value="6">
+            <small class="hint" id="pallet-hint"></small>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Czas pracy i obłożenie zmianowe</legend>
+          <div class="field">
+            <span id="shifts-label">Liczba zmian</span>
+            <div class="segmented" role="radiogroup" aria-labelledby="shifts-label">
+              <label><input type="radio" name="shifts" value="1" checked> 1</label>
+              <label><input type="radio" name="shifts" value="2"> 2</label>
+              <label><input type="radio" name="shifts" value="3"> 3</label>
+            </div>
+          </div>
+          <label class="field">
+            <span>Efektywny czas pracy na zmianę, h</span>
+            <input type="number" name="shiftHours" min="0" max="24" step="any" inputmode="decimal" value="7.5">
+          </label>
+          <div class="field">
+            <label for="oee-number"><span>Zakładane OEE, %</span></label>
+            <input type="range" id="oee-range" min="0" max="100" step="1" value="80" aria-label="Zakładane OEE — suwak">
+            <input type="number" id="oee-number" name="oeePercent" min="0" max="100" step="any" inputmode="decimal" value="80">
+            <small class="hint">OEE obejmuje już m.in. przestoje, spadki prędkości i braki. Czas dostępny jest mnożony przez OEE jeden raz.</small>
+          </div>
+          <label class="field">
+            <span>Bufor na przezbrojenia i mikroprzestoje, min/zmianę</span>
+            <input type="number" name="bufferMin" min="0" step="any" inputmode="decimal" value="40">
+            <small class="hint">Tylko straty niewliczone już w OEE — inaczej liczysz je podwójnie.</small>
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Stanowisko (opcjonalnie)</legend>
+          <label class="field">
+            <span>Liczba kartonów przenoszonych w jednym cyklu</span>
+            <input type="number" name="cartonsPerCycle" min="1" step="1" inputmode="numeric" value="2">
+            <small class="hint">Wpisz 1, aby liczyć cykle jako kartony/min.</small>
+          </label>
+          <label class="field">
+            <span>Maksymalna wydajność stanowiska, cykli/min</span>
+            <input type="number" name="maxCyclesPerMin" min="0" step="any" inputmode="decimal" value="6.5" placeholder="puste = nie sprawdzaj">
+            <small class="hint">Nominalna wydajność w czasie pracy (bez OEE i bufora — te są już w czasie dostępnym).</small>
+          </label>
+          <label class="field">
+            <span>Maksymalny udźwig stanowiska, kg</span>
+            <input type="number" name="maxLoadKg" min="0" step="any" inputmode="decimal" value="25" placeholder="puste = nie sprawdzaj">
+          </label>
+          <label class="field">
+            <span>Masa jednego kartonu, kg</span>
+            <input type="number" name="cartonMassKg" min="0" step="any" inputmode="decimal" value="10.5" placeholder="puste = nie sprawdzaj">
+            <small class="hint" id="mass-hint">Masa w cyklu = masa kartonu × liczba kartonów w cyklu.</small>
+          </label>
+        </fieldset>
+      </form>
+    </section>
+
+    <section class="panel results-panel" id="results-panel" aria-labelledby="results-heading">
+      <h2 id="results-heading">Wyniki</h2>
+      <div class="actions no-print">
+        <button type="button" id="btn-csv">Eksportuj CSV</button>
+        <button type="button" id="btn-print">Drukuj kartę A4</button>
+      </div>
+      <p id="results-stale" class="results-stale" role="status" hidden>Wyniki niedostępne — popraw zaznaczone dane. Eksport i druk są zablokowane, aby nie użyć nieaktualnych liczb.</p>
+      <p id="print-date" class="print-only" hidden></p>
+
+      <div id="results-body">
+        <div id="decision" class="decision" aria-live="polite"></div>
+        <div id="status-row" class="status-row"></div>
+        <div class="kpi-grid" id="kpi-grid"></div>
+        <p class="explain" id="time-note"></p>
+
+        <h3 class="gauge-heading">Wąskie gardło i zapas mocy</h3>
+        <div id="gauge-host" class="gauge-host"></div>
+
+        <h3>Porównanie 1 vs 2 vs 3 zmiany</h3>
+        <p class="explain" id="compare-note"></p>
+        <div class="table-wrap">
+          <table id="compare-table">
+            <caption class="sr-only">Porównanie taktu, tempa, palet i zapasu wydajności dla jednej, dwóch i trzech zmian</caption>
+            <thead></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+
+        <h3>Obciążenie stanowiska a limit wydajności</h3>
+        <div id="chart-host" class="chart-host"></div>
+
+        <h3>Zalecenia inżynierskie</h3>
+        <ul id="recommendations" class="recs"></ul>
+
+        <h3 class="assumptions-heading">Podsumowanie założeń</h3>
+        <dl id="assumptions-summary" class="assumptions-summary"></dl>
+
+        <details class="model no-print" open>
+          <summary>Jak liczymy</summary>
+          <ul>
+            <li><strong>Czas dostępny na zmianę</strong> [s] = (czas pracy [h] × 3600 − bufor [min] × 60) × OEE / 100.</li>
+            <li><strong>Wymagany takt</strong> [s/karton] = czas dostępny / liczba kartonów na zmianę; <strong>kartony/min</strong> = 60 / takt.</li>
+            <li><strong>Obciążenie stanowiska</strong> = wymagane cykle/min / maks. wydajność [cykli/min] × 100. <strong>Zapas (+) / deficyt (−)</strong> = 100% − obciążenie.</li>
+            <li>OEE i bufor są uwzględnione tylko w czasie dostępnym — nie mnożymy ich drugi raz przy porównaniu z wydajnością stanowiska.</li>
+            <li>Wskaźniki: „Zapas mocy” poniżej progu, „Na granicy” od progu do 100%, „Deficyt wydajności” powyżej 100%; „Przeciążenie udźwigu”, gdy masa w cyklu przekracza udźwig.</li>
+          </ul>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer" id="site-footer"></footer>
+
+  <script src="./engine/calculator.js"></script>
+  <script src="./web/app.js"></script>
+</body>
+</html>
