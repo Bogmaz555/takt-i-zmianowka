@@ -16,8 +16,8 @@ Następnie otwórz w przeglądarce adres `http://localhost:8793`. Serwer nasłuc
 ## Testy
 
 ```bash
-node --test tests/calculator.test.js     # logika: zmiany, tryby celu, OEE, bufor, wąskie gardła, CSV, przypadki brzegowe
-python3 -m unittest discover -s tests -v # serwer: rzeczywiste żądania HTTP na porcie dynamicznym
+node --test tests/*.test.js              # logika (calculator.test.js) i interfejs na atrapie DOM (ui.test.js)
+python3 -B -m unittest discover -s tests -v # serwer: rzeczywiste żądania HTTP na porcie dynamicznym
 ```
 
 ## Wejścia
@@ -101,7 +101,7 @@ Błędne dane (zero celu, OEE = 0, czas = 0, bufor ≥ czas zmiany, maks. wydajn
 
 ## Eksport CSV i druk
 
-- **CSV**: UTF-8 z BOM (polski Excel), separator średnik, przecinek dziesiętny, polskie nagłówki, końce linii CRLF. Zawiera komplet wejść, wyników, porównania zmian i zaleceń — z tymi samymi zaokrągleniami co ekran. Komórki tekstowe są escapowane, a początek wyglądający jak formuła (`=`, `+`, `-`, `@`, także po spacjach, tabulatorach i znakach niewidocznych) jest neutralizowany apostrofem. Logika znajduje się w `engine/calculator.js` (`buildCsv`, `csvEscapeCell`) i jest testowana w Node.
+- **CSV**: UTF-8 z BOM (polski Excel), separator średnik, przecinek dziesiętny, polskie nagłówki, końce linii CRLF. Zawiera komplet wejść, wyników, porównania zmian i zaleceń. **Wejścia** są zapisane dokładnie, jako liczby w pełnej precyzji (np. OEE 80,04 albo masa 0,001 kg), a **wyniki** mają te same zaokrąglenia co ekran (w pobliżu progów 90% i 100% z większą precyzją, żeby np. 100,02% nie wyglądało jak 100,0%); małe wartości nie są zastępowane zapisem „< 0,01”, a duże zachowują znak i cyfry. Komórki tekstowe są escapowane, a początek wyglądający jak formuła (`=`, `+`, `-`, `@`, także po spacjach, tabulatorach i znakach niewidocznych) jest neutralizowany apostrofem. Logika znajduje się w `engine/calculator.js` (`buildCsv`, `csvEscapeCell`) i jest testowana w Node.
 - **Druk / PDF**: przycisk „Drukuj kartę A4” uruchamia `window.print()`. Dedykowany `@media print` i `@page` A4 tworzą jednostronicową kartę: wnioski, wskaźniki, wyniki, porównanie zmian, wykres i podsumowanie założeń.
 
 ## Struktura
@@ -114,6 +114,14 @@ Błędne dane (zero celu, OEE = 0, czas = 0, bufor ≥ czas zmiany, maks. wydajn
 | `server.py` | serwer plików statycznych: biała lista, tylko odczyt, bez listowania katalogów, bez dowiązań i plików ukrytych |
 | `tests/` | `calculator.test.js` (Node) i `test_server.py` (unittest) |
 | `docs/` | materiały dokumentacyjne, w tym `screenshot-demo.png` |
+
+## Zalecenia przy deficycie
+
+Rekomendacje wierszy porównania zależą od tego, co faktycznie pomaga: „dołóż zmianę” pojawia się tylko, gdy wariant z większą liczbą zmian usuwa deficyt. Gdy nie usuwa (albo nie można dołożyć zmiany z powodu limitu 3 zmian i 24 h na dobę), aplikacja podaje minimalną liczbę identycznych, równoległych stanowisk (`⌈obciążenie / 100⌉`, przy idealnym podziale pracy — to dolna granica; łączną przepustowość, układ i udźwig trzeba sprawdzić osobno). Przy obciążeniu 90–100% podawany jest zapas czasu dostępnego i krytyczne OEE, a wymagana wydajność dla stanu „Zapas mocy” to wartość **powyżej** progu 90%.
+
+## Serwer: model zaufania
+
+Serwer jest przeznaczony do pracy lokalnej: obsługuje wątki i ma limit czasu połączenia, serwuje wyłącznie pliki z białej listy, odrzuca dowiązania symboliczne i pliki ukryte, a plik otwiera bez podążania za dowiązaniem. Zakłada, że katalog projektu nie jest równolegle modyfikowany przez niezaufane procesy.
 
 ## Ograniczenia modelu
 

@@ -158,7 +158,7 @@ describe('wąskie gardło wydajności', () => {
   it('gdy nawet 3 zmiany nie wystarczą, zaleca przyspieszenie, a nie dokładanie zmian', () => {
     const r = run({ shifts: 1, maxCyclesPerMin: 1 });
     assert.equal(r.decision.action, 'speed_up');
-    assert.match(r.recommendations.map((x) => x.text).join(' '), /Samo dołożenie zmian nie wystarczy/);
+    assert.match(r.recommendations.map((x) => x.text).join(' '), /Dołożenie zmian nie wystarczy/);
   });
 
   it('na granicy: zalecenie podaje potrzebną wydajność dla progu', () => {
@@ -416,8 +416,10 @@ describe('walidacja i przypadki brzegowe', () => {
     [NaN, Infinity, -Infinity, undefined, null, 'x'].forEach((x) => assert.equal(E.fmtNumber(x, 2), '—'));
     assert.equal(E.fmtNumber(1234567.891, 2, { group: false }), '1234567,89');
     assert.equal(E.fmtNumber(1234.5, 1), '1 234,5');
-    assert.equal(E.fmtNumber(-0.0001, 1), '0,0');
-    assert.equal(E.fmtNumber(0.0004, 2), '< 0,01');
+    assert.equal(E.fmtNumber(-0.0001, 1), '-0,0001'); // mała wartość nie znika i zachowuje znak
+    assert.equal(E.fmtNumber(0.0004, 2), '0,0004');
+    assert.equal(E.fmtNumber(1e-12, 2), '< 0,000000001');
+    assert.equal(E.fmtNumber(0, 2), '0,00');
     assert.equal(E.fmtNumber(5, 2, { trim: true }), '5');
   });
 
@@ -522,6 +524,233 @@ describe('eksport CSV', () => {
         if (/^-/.test(cell)) assert.match(cell, /^-\d+(,\d+)?$/, 'ujemna nie-liczba: ' + cell);
       });
     });
+  });
+});
+
+describe('regresje z recenzji: wykres SVG przy bardzo dużych wartościach', () => {
+  it('chartTicks zwraca najwyżej 6 podziałek dla każdej skali', () => {
+    [1, 7, 120, 999, 25800, 25797380, 1e9, 1e12, 1e17, 0.0004, 3.3e-7].forEach((max) => {
+      const t = E.chartTicks(max);
+      assert.ok(t.length >= 2 && t.length <= 6, `${max}: ${t.length}`);
+      assert.equal(t[0], 0);
+      assert.ok(t.every((v) => v >= 0 && v <= max * (1 + 1e-9)));
+      assert.ok(t.every((v, i) => i === 0 || v > t[i - 1]));
+    });
+    [0, -5, NaN, Infinity, undefined].forEach((bad) => assert.deepEqual(E.chartTicks(bad), [0]));
+  });
+
+  it('1 mln i 1 mld kartonów/dobę dają skończony model z ograniczoną liczbą podziałek', () => {
+    [1e6, 1e9].forEach((cartons) => {
+      const r = run({ targetMode: 'cartons_day', targetValue: cartons, shifts: 1 });
+      assert.equal(r.valid, true);
+      const m = E.chartModel(r);
+      assert.ok(m.ticks.length <= 6, `ticks=${m.ticks.length}`);
+      assert.ok(isFinite(m.axisMax) && m.axisMax >= m.bars[0].value);
+      assert.ok(m.bars.every((b) => b.value == null || isFinite(b.value)));
+    });
+    // mała wydajność stanowiska jeszcze bardziej zwiększa obciążenie
+    const extreme = run({ targetMode: 'cartons_day', targetValue: 1e9, maxCyclesPerMin: 0.001 });
+    assert.equal(extreme.valid, true);
+    assert.ok(E.chartModel(extreme).ticks.length <= 6);
+  });
+
+  it('tryb zastępczy (bez limitu) również ma ograniczone podziałki', () => {
+    const m = E.chartModel(run({ targetMode: 'cartons_day', targetValue: 1e9, maxCyclesPerMin: '' }));
+    assert.equal(m.mode, 'rate');
+    assert.ok(m.ticks.length <= 6);
+  });
+
+  it('skrócone etykiety dużych liczb', () => {
+    assert.equal(E.fmtCompact(25797380, 0), '25,8 mln');
+    assert.equal(E.fmtCompact(2.5e9), '2,5 mld');
+    assert.equal(E.fmtCompact(120, 0), '120');
+  });
+});
+
+describe('regresje z recenzji: rekomendacje', () => {
+  const day30k = (o) => run(Object.assign({ targetMode: 'cartons_day', targetValue: 30000 }, o));
+
+  it('wiersz 3 zmian nie zaleca czwartej zmiany; żaden wiersz nie obiecuje pomocy, której nie ma', () => {
+    const r = day30k({ shifts: 1 });
+    assert.deepEqual(r.comparison.map((x) => x.status), ['deficit', 'deficit', 'deficit']);
+    r.comparison.forEach((row) => assert.doesNotMatch(row.advice, /albo dołóż zmianę/));
+    assert.match(r.comparison[2].advice, /nie można dołożyć zmiany/);
+    assert.match(r.comparison[0].advice, /dołożenie zmian nie wystarczy/);
+  });
+
+  it('wiersz z deficytem wskazuje wariant, który faktycznie pomaga', () => {
+    const r = run();
+    assert.match(r.comparison[0].advice, /dołóż zmianę \(przy 2 zmianach obciążenie 58,6/);
+  });
+
+  it('niedostępne warianty 24 h: wiersz nie sugeruje niedostępnej zmiany', () => {
+    const r = run({ shifts: 1, shiftHours: 10, targetMode: 'cartons_day', targetValue: 30000, bufferMin: 20 });
+    const row2 = r.comparison[1];
+    assert.equal(row2.available, true);
+    assert.match(row2.advice, /nie można dołożyć zmiany/);
+  });
+
+  it('podaje minimalną liczbę równoległych stanowisk (dolna granica, idealny podział)', () => {
+    const r = day30k({ shifts: 1 });
+    const text = r.recommendations.map((x) => x.text).join(' ');
+    assert.match(text, /co najmniej 3 identycznych stanowisk przy 3 zmianach \(przy 1 zmianie: 8\)/);
+    assert.match(text, /dolna granica/);
+    assert.doesNotMatch(text, /drugie stanowisko/);
+    assert.match(r.decision.text, /min\. 3 identyczne/);
+  });
+
+  it('obciążenie 90–100%: zapas czasu i krytyczne OEE zamiast „każdy przestój spowoduje deficyt”', () => {
+    const r = run({ targetMode: 'cartons_day', targetValue: 4000, shifts: 1 });
+    assert.equal(r.capacity.status, 'borderline');
+    assert.doesNotMatch(r.decision.text, /spowoduje deficyt/);
+    assert.match(r.decision.text, /min czasu dostępnego/);
+    assert.match(r.decision.text, /OEE spadnie poniżej ok\./);
+  });
+
+  it('wydajność z rekomendacji „powyżej X” rzeczywiście schodzi poniżej progu', () => {
+    const base = { targetMode: 'cartons_day', targetValue: 4000, shifts: 1 };
+    const cur = run(base);
+    const needed = cur.takt.cyclesPerMin / 0.9;
+    assert.match(cur.recommendations[1].text, /powyżej/);
+    assert.equal(run(Object.assign({}, base, { maxCyclesPerMin: needed })).capacity.status, 'borderline');
+    assert.equal(run(Object.assign({}, base, { maxCyclesPerMin: needed * 1.001 })).capacity.status, 'reserve');
+  });
+
+  it('mała nadwyżka nad 100% nie jest pokazywana jako 100,0% i 0,0%', () => {
+    const base = { shifts: 1, cartonsPerCycle: 1, maxLoadKg: '', cartonMassKg: '' };
+    const need = run(base).takt.cartonsPerMin;
+    const r = run(Object.assign({}, base, { maxCyclesPerMin: need / 1.0002 }));
+    assert.equal(r.capacity.status, 'deficit');
+    assert.equal(E.fmtPct(r.capacity.loadPercent), '100,02');
+    assert.equal(E.fmtPct(r.capacity.reservePercent), '-0,02');
+    assert.match(r.decision.text, /Deficyt/);
+    const csv = E.buildCsv(r);
+    assert.match(csv, /Obciążenie stanowiska;100,02;%/);
+    assert.match(csv, /Zapas \(\+\) \/ deficyt \(−\) wydajności;-0,02;%/);
+  });
+
+  it('niewielkie przeciążenie udźwigu pokazuje różne wartości masy i limitu', () => {
+    const r = run({ cartonMassKg: 12.502, cartonsPerCycle: 2, maxLoadKg: 25 });
+    assert.equal(r.payload.status, 'overload');
+    assert.ok(r.payload.decimals > E.DEC.kg);
+    assert.match(r.decision.text, /25,004 kg przekracza udźwig 25,000 kg o 0,004 kg/);
+    assert.match(E.buildCsv(r), /Masa w jednym cyklu;25,004;kg/);
+  });
+});
+
+describe('regresje z recenzji: konwersja jednostek bez utraty precyzji', () => {
+  const sw = (o, to) => E.convertTarget(Object.assign({}, input(), o), to);
+
+  it('100 szt./zmianę przy 12 szt./karton wraca dokładnie do 100', () => {
+    const base = input({ targetMode: 'pcs_shift', targetValue: 100, piecesPerCarton: 12, shifts: 1 });
+    const cartons = E.convertTarget(base, 'cartons_day');
+    near(cartons, 100 / 12, 1e-12);
+    assert.notEqual(cartons, 8.33);
+    const back = E.convertTarget(Object.assign({}, base, { targetMode: 'cartons_day', targetValue: cartons }), 'pcs_shift');
+    assert.equal(back, 100);
+  });
+
+  it('wielokrotne przełączanie nie dryfuje', () => {
+    let state = input({ targetMode: 'pcs_shift', targetValue: 100, piecesPerCarton: 7, shifts: 3 });
+    for (let i = 0; i < 20; i++) {
+      const to = state.targetMode === 'pcs_shift' ? 'cartons_day' : 'pcs_shift';
+      state = Object.assign({}, state, { targetValue: E.convertTarget(state, to), targetMode: to });
+    }
+    assert.equal(state.targetMode, 'pcs_shift');
+    assert.equal(state.targetValue, 100);
+  });
+
+  it('1 szt./zmianę przy 1000 szt./karton nie zamienia się w zero i pozostaje poprawne', () => {
+    const base = input({ targetMode: 'pcs_shift', targetValue: 1, piecesPerCarton: 1000, shifts: 1 });
+    const cartons = E.convertTarget(base, 'cartons_day');
+    near(cartons, 0.001, 1e-15);
+    const r = E.compute(Object.assign({}, base, { targetMode: 'cartons_day', targetValue: cartons }), config);
+    assert.equal(r.valid, true);
+    near(r.conversions.piecesPerShift, 1, 1e-9);
+  });
+
+  it('konwersja uwzględnia liczbę zmian i zwraca ten sam cel fizyczny', () => {
+    const base = input({ targetMode: 'pcs_shift', targetValue: 2500, piecesPerCarton: 10, shifts: 2 });
+    near(E.convertTarget(base, 'cartons_day'), 500);
+    near(sw({ targetMode: 'cartons_day', targetValue: 500, piecesPerCarton: 10, shifts: 2 }, 'pcs_shift'), 2500);
+  });
+});
+
+describe('regresje z recenzji: CSV — dokładne wejścia, spójne wyniki', () => {
+  it('wejścia zapisuje jako dokładne liczby (bez „< 0,01” i zaokrągleń)', () => {
+    const r = run({
+      targetMode: 'cartons_day', targetValue: 0.001, shifts: 1, oeePercent: 80.04, cartonMassKg: 0.001, maxLoadKg: 25,
+      maxCyclesPerMin: 0.001, shiftHours: 7.125, bufferMin: 0.3,
+    });
+    assert.equal(r.valid, true);
+    const csv = E.buildCsv(r);
+    assert.match(csv, /Wejścia;Cel produkcyjny;0,001;kartony\/dobę/);
+    assert.match(csv, /Wejścia;Zakładane OEE;80,04;%/);
+    assert.match(csv, /Wejścia;Masa jednego kartonu;0,001;kg/);
+    assert.match(csv, /Wejścia;Maksymalna wydajność stanowiska;0,001;cykli\/min/);
+    assert.match(csv, /Wejścia;Efektywny czas pracy na zmianę;7,125;h/);
+    assert.match(csv, /Wejścia;Bufor na przezbrojenia i mikroprzestoje;0,3;min\/zmianę/);
+    assert.doesNotMatch(csv, /[;]<|;>/);
+  });
+
+  it('wejścia da się odczytać z CSV z powrotem do identycznego wyniku', () => {
+    const r = run({ oeePercent: 80.04, shiftHours: 7.125, targetMode: 'cartons_day', targetValue: 1234.5678 });
+    const csv = E.buildCsv(r);
+    const get = (name) => Number(csv.match(new RegExp('Wejścia;' + name + ';([^;]+);'))[1].replace(',', '.'));
+    assert.equal(get('Cel produkcyjny'), 1234.5678);
+    assert.equal(get('Zakładane OEE'), 80.04);
+    assert.equal(get('Efektywny czas pracy na zmianę'), 7.125);
+  });
+
+  it('wartości bardzo duże zachowują znak i cyfry (bez „> 10^15”)', () => {
+    const r = run({ targetMode: 'cartons_day', targetValue: 1e9, maxCyclesPerMin: 0.001, shifts: 1, shiftHours: 0.01, bufferMin: 0, oeePercent: 0.1, cartonsPerCycle: 1 });
+    assert.equal(r.valid, true);
+    assert.ok(r.capacity.reservePercent < -1e15);
+    const csv = E.buildCsv(r);
+    assert.match(csv, /Zapas \(\+\) \/ deficyt \(−\) wydajności;-\d{16,}(,\d+)?;%/);
+    assert.match(csv, /Obciążenie stanowiska;\d{16,}(,\d+)?;%/);
+    // komórki liczbowe nie używają skrótu ekranowego (opisy tekstowe mogą go zawierać)
+    csv.split('\r\n').filter((l) => /^Wyniki;(Obciążenie|Zapas|Brakujące)/.test(l)).forEach((l) => assert.doesNotMatch(l, /10\^15/));
+    assert.equal(E.fmtNumber(-2e16, 1), '< -10^15');
+    assert.equal(E.fmtNumber(2e16, 1), '> 10^15');
+    assert.equal(E.fmtNumber(-2e16, 0, { exact: true, group: false }), '-20000000000000000');
+  });
+
+  it('wyniki w CSV zgadzają się z ekranem (te same funkcje i miejsca po przecinku)', () => {
+    const r = run();
+    const csv = E.buildCsv(r);
+    const rows = r.comparison;
+    rows.forEach((row) => {
+      assert.ok(csv.includes(';' + E.fmtPct(row.loadPercent, { group: false }) + ';'), String(row.loadPercent));
+      assert.ok(csv.includes(E.fmtNumber(row.taktSec, E.DEC.takt, { group: false })));
+    });
+  });
+
+  it('exactNumber: pełna precyzja, przecinek, bez wykładnika', () => {
+    assert.equal(E.exactNumber(0.1 + 0.2), '0,30000000000000004');
+    assert.equal(E.exactNumber(1e-7), '0,0000001');
+    assert.equal(E.exactNumber(-12.5), '-12,5');
+    assert.equal(E.exactNumber(1e20), '100000000000000000000');
+    assert.equal(E.exactNumber(NaN), '—');
+  });
+});
+
+describe('regresje z recenzji: palety przy bardzo małych wartościach', () => {
+  it('tolerancja nie usuwa rzeczywistej reszty palety', () => {
+    const r = run({ targetMode: 'cartons_day', targetValue: 0.001, shifts: 1, cartonsPerLayer: 10000, layersPerPallet: 1000 });
+    assert.equal(r.valid, true);
+    assert.equal(r.pallets.perDay.full, 0);
+    assert.ok(r.pallets.perDay.fraction > 0);
+    assert.ok(r.pallets.perDay.remainderCartons > 0);
+    assert.equal(r.pallets.perDay.rounded, 1);
+    assert.equal(E.stableCeil(1e-10), 1);
+    assert.equal(E.stableFloor(1e-10), 0);
+  });
+
+  it('szum względny nadal jest ignorowany, także dla dużych liczb', () => {
+    assert.equal(E.stableFloor(5e8 * (1 + 1e-15)), 5e8);
+    assert.equal(E.stableCeil(5e8 * (1 + 1e-15)), 5e8);
+    assert.equal(E.stableCeil(5e8 + 0.001), 5e8 + 1);
   });
 });
 

@@ -15,7 +15,8 @@ import mimetypes
 import os
 import posixpath
 import socket
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import stat
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from urllib.parse import unquote
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -88,6 +89,20 @@ def safe_resolve(url_path: str, root: str = ROOT) -> str | None:
     return current
 
 
+def read_file_nofollow(path: str) -> bytes:
+    """Odczyt zwykłego pliku bez podążania za dowiązaniem w ostatnim elemencie ścieżki.
+
+    Ogranicza wyścig między sprawdzeniem ścieżki a odczytem (podmiana pliku na dowiązanie).
+    Model zaufania: katalog projektu nie jest równolegle modyfikowany przez niezaufane procesy.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError("to nie jest zwykły plik")
+        return handle.read()
+
+
 def resolve_loopback(host: str, port: int) -> str:
     """Zwraca adres pętli zwrotnej dla nazwy hosta; odrzuca adresy inne niż loopback."""
     infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
@@ -102,6 +117,7 @@ def resolve_loopback(host: str, port: int) -> str:
 class AppHandler(BaseHTTPRequestHandler):
     server_version = "TaktHttpServer/1.0"
     protocol_version = "HTTP/1.0"
+    timeout = 10  # sekundy: niedokończone połączenie nie blokuje serwera w nieskończoność
 
     def _send_headers(self, status: int, ctype: str, length: int) -> None:
         self.send_response(status)
@@ -119,8 +135,7 @@ class AppHandler(BaseHTTPRequestHandler):
         ext = os.path.splitext(full)[1].lower()
         ctype = MIME_OVERRIDES.get(ext) or mimetypes.guess_type(full)[0] or "application/octet-stream"
         try:
-            with open(full, "rb") as handle:
-                data = handle.read()
+            data = read_file_nofollow(full)
         except OSError:
             self.send_error(404, "Nie znaleziono")
             return
@@ -146,10 +161,12 @@ class AppHandler(BaseHTTPRequestHandler):
         super().log_message(fmt, *args)
 
 
-def create_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> HTTPServer:
+def create_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
     """Tworzy serwer związany z adresem pętli zwrotnej; port 0 oznacza port dynamiczny."""
     address = resolve_loopback(host, port)
-    return HTTPServer((address, port), AppHandler)
+    httpd = ThreadingHTTPServer((address, port), AppHandler)
+    httpd.daemon_threads = True
+    return httpd
 
 
 def main() -> int:

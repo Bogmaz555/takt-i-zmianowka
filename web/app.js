@@ -68,6 +68,12 @@
     return 'svg-' + (t || 'info');
   }
 
+  /** Etykieta wartości słupka: bardzo duże liczby skracamy (mln, mld), by mieściły się w słupku. */
+  function valueLabel(v, isPercent, full) {
+    if (!full && v >= 1e6) return E.fmtCompact(v, 1) + (isPercent ? ' %' : '');
+    return isPercent ? pct(v) : n(v, D.perMin);
+  }
+
   function renderChart(res) {
     const model = E.chartModel(res);
     const host = $('chart-host');
@@ -81,19 +87,19 @@
     const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-labelledby': 'chart-title chart-desc' });
     svg.appendChild(svgEl('title', { id: 'chart-title' }, model.title));
     const desc = model.bars.map(function (b) {
-      return E.shiftNom(b.shifts) + ': ' + (b.value == null ? 'niedostępne' : n(b.value, model.mode === 'load' ? D.percent : D.perMin) + ' ' + model.unit);
+      return E.shiftNom(b.shifts) + ': ' + (b.value == null ? 'niedostępne' : valueLabel(b.value, model.mode === 'load', true) + (model.mode === 'load' ? '' : ' ' + model.unit));
     }).join('; ');
     svg.appendChild(svgEl('desc', { id: 'chart-desc' }, desc + (model.limit ? '. Linia graniczna: 100%.' : '.')));
 
     const y = function (v) { return m.t + ph * (1 - v / model.axisMax); };
     svg.appendChild(svgEl('text', { x: m.l, y: 22, class: 'svg-text-bold' }, model.title));
 
-    const step = model.mode === 'load' ? (model.axisMax <= 160 ? 20 : model.axisMax <= 300 ? 50 : 100) : model.axisMax / 5;
-    for (let v = 0; v <= model.axisMax + 1e-9; v += step) {
+    // Podziałki liczy silnik: najwyżej 6, niezależnie od skali (ochrona przed tysiącami elementów SVG).
+    model.ticks.forEach(function (v) {
       svg.appendChild(svgEl('line', { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), class: 'svg-grid' }));
       svg.appendChild(svgEl('text', { x: m.l - 8, y: y(v) + 4, 'text-anchor': 'end', class: 'svg-text-muted' },
-        n(v, model.mode === 'load' ? 0 : (step < 1 ? 2 : step < 10 ? 1 : 0), true)));
-    }
+        E.fmtCompact(v, model.axisMax < 10 ? 2 : model.axisMax < 100 ? 1 : 0)));
+    });
     svg.appendChild(svgEl('line', { x1: m.l, x2: m.l, y1: m.t, y2: m.t + ph, class: 'svg-axis' }));
     svg.appendChild(svgEl('line', { x1: m.l, x2: W - m.r, y1: m.t + ph, y2: m.t + ph, class: 'svg-axis' }));
     svg.appendChild(svgEl('text', { x: 14, y: m.t + ph / 2, transform: 'rotate(-90 14 ' + (m.t + ph / 2) + ')', 'text-anchor': 'middle', class: 'svg-text-muted' },
@@ -110,7 +116,7 @@
           svg.appendChild(svgEl('rect', { x: cx - bw / 2 - 3, y: top - 3, width: bw + 6, height: m.t + ph - top + 3, rx: 4, class: 'svg-current' }));
         }
         svg.appendChild(svgEl('text', { x: cx, y: top - 8, 'text-anchor': 'middle', class: 'svg-text-bold' },
-          model.mode === 'load' ? pct(b.value) : n(b.value, D.perMin)));
+          valueLabel(b.value, model.mode === 'load')));
       } else {
         svg.appendChild(svgEl('text', { x: cx, y: m.t + ph - 10, 'text-anchor': 'middle', class: 'svg-text-muted' }, 'niedostępne'));
       }
@@ -152,7 +158,14 @@
     svg.appendChild(svgEl('rect', { x: m.l, y: y0, width: Math.max(2, x(value) - m.l), height: 22, rx: 4, class: toneClass(tone) }));
     svg.appendChild(svgEl('line', { x1: x(100), x2: x(100), y1: y0 - 3, y2: y0 + 26, class: 'svg-limit' }));
     svg.appendChild(svgEl('text', { x: x(100), y: y0 + 40, 'text-anchor': 'middle', class: 'svg-text-limit' }, '100%'));
-    svg.appendChild(svgEl('text', { x: Math.min(x(value) - 6, W - m.r - 4), y: y0 + 16, 'text-anchor': 'end', class: 'svg-text-white' }, pct(value)));
+    // Krótki pasek nie pomieści białego napisu — wtedy ciemna etykieta stoi na prawo od paska.
+    const barEnd = x(value);
+    const valText = valueLabel(value, true);
+    if (barEnd - m.l < 80) {
+      svg.appendChild(svgEl('text', { x: barEnd + 8, y: y0 + 16, 'text-anchor': 'start', class: 'svg-text-bold' }, valText));
+    } else {
+      svg.appendChild(svgEl('text', { x: Math.min(barEnd - 6, W - m.r - 4), y: y0 + 16, 'text-anchor': 'end', class: 'svg-text-white' }, valText));
+    }
   }
 
   function renderGauge(res) {
@@ -173,7 +186,7 @@
     }
     if (pay.checked) {
       gaugeRow(svg, 112, 'Udźwig stanowiska', pay.loadPercent, pay.status === 'overload' ? 'bad' : 'ok',
-        n(pay.massPerCycleKg, D.kg, true) + ' z ' + n(pay.limitKg, D.kg, true) + ' kg w cyklu', W, m);
+        n(pay.massPerCycleKg, pay.decimals, true) + ' z ' + n(pay.limitKg, pay.decimals, true) + ' kg w cyklu', W, m);
     } else {
       svg.appendChild(svgEl('text', { x: m.l, y: 120, class: 'svg-text-muted' }, 'Udźwig: limit nie został sprawdzony (podaj udźwig stanowiska i masę kartonu).'));
     }
@@ -254,8 +267,8 @@
         '<td>' + n(r.taktSec, D.takt) + '</td>' +
         '<td>' + n(r.cartonsPerMin, D.perMin) + '</td>' +
         '<td>' + n(r.palletsPerShift, D.pallets) + '</td>' +
-        '<td>' + (r.loadPercent == null ? 'nie sprawdzono' : n(r.loadPercent, D.percent)) + '</td>' +
-        '<td class="tone-' + tone + '">' + (r.reservePercent == null ? 'nie sprawdzono' : n(r.reservePercent, D.percent)) + '</td>' +
+        '<td>' + (r.loadPercent == null ? 'nie sprawdzono' : E.fmtPct(r.loadPercent)) + '</td>' +
+        '<td class="tone-' + tone + '">' + (r.reservePercent == null ? 'nie sprawdzono' : E.fmtPct(r.reservePercent)) + '</td>' +
         '<td class="tone-' + (r.payloadOverload ? 'bad' : tone) + '">' + esc(r.indicator) + '</td>' +
         '<td class="advice">' + esc(r.advice) + '</td></tr>';
     });
@@ -396,7 +409,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'takt-i-obloznie-zmianowe.csv';
+    a.download = 'takt-i-oblozenie-zmianowe.csv';
     document.body.appendChild(a);
     a.click();
     a.remove();

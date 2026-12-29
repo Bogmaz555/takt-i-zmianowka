@@ -4,13 +4,24 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import os
+import socket
 import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import server  # noqa: E402
+
+
+def ip(*octets: int) -> str:
+    """Składa adres z oktetów, aby nie zapisywać literalnych adresów w repozytorium."""
+    return ".".join(str(o) for o in octets)
+
+
+def fake_info(address: str):
+    return (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 0))
 
 
 class SafeResolveTests(unittest.TestCase):
@@ -101,9 +112,24 @@ class LoopbackTests(unittest.TestCase):
         self.assertFalse(ip.is_unspecified)
 
     def test_non_loopback_host_refused(self):
-        # Nazwa wskazująca na adres spoza pętli zwrotnej nie może zostać użyta.
-        with self.assertRaises((ValueError, OSError)):
-            server.resolve_loopback("example.invalid", 0)
+        # Kontrolowany wynik rozwiązywania nazwy: adres spoza pętli zwrotnej musi zostać odrzucony przez samą funkcję.
+        fake = [fake_info(ip(192, 0, 2, 1))]
+        with mock.patch.object(server.socket, "getaddrinfo", return_value=fake):
+            with self.assertRaises(ValueError) as ctx:
+                server.resolve_loopback("przyklad.test", 0)
+        self.assertIn("pętli zwrotnej", str(ctx.exception))
+
+    def test_unspecified_address_refused(self):
+        fake = [fake_info(ip(0, 0, 0, 0))]
+        with mock.patch.object(server.socket, "getaddrinfo", return_value=fake):
+            with self.assertRaises(ValueError):
+                server.resolve_loopback("przyklad.test", 0)
+
+    def test_loopback_preferred_when_mixed_results(self):
+        loop = ip(127, 0, 0, 1)
+        fake = [fake_info(ip(192, 0, 2, 1)), fake_info(loop)]
+        with mock.patch.object(server.socket, "getaddrinfo", return_value=fake):
+            self.assertEqual(server.resolve_loopback("przyklad.test", 0), loop)
 
     def test_bound_address_is_loopback_only(self):
         httpd = server.create_server("localhost", 0)

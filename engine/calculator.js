@@ -15,6 +15,8 @@
   const NBSP = ' ';
   const EPS = 1e-9;
   const PCT_EPS = 1e-6;
+  const REL_TOL = 1e-13; // tolerancja względna zaokrągleń floor/ceil
+  let PCT_BOUNDS = [0, 100, 90]; // progi, w pobliżu których procenty pokazujemy z większą precyzją
   const SHIFT_OPTIONS = [1, 2, 3];
   const MAX_DAY_HOURS = 24;
 
@@ -70,24 +72,74 @@
     if (typeof x !== 'number' || !isFinite(x)) return DASH;
     const d = dec == null ? 2 : dec;
     const abs = Math.abs(x);
-    if (abs >= 1e15) return '> 10^15';
-    const step = Math.pow(10, -d);
-    if (abs > 0 && abs < step / 2) {
-      return x > 0 ? '<' + NBSP + fmtNumber(step, d, o) : fmtNumber(0, d, o);
+    // Zapis „dokładny” (CSV) pokazuje wszystkie cyfry; ekran skraca bardzo duże liczby, zachowując znak.
+    if (abs >= 1e21 || (abs >= 1e15 && !o.exact)) return (x < 0 ? '< -' : '> ') + '10^15';
+    let digits = d;
+    let trim = !!o.trim;
+    if (abs > 0 && abs < Math.pow(10, -d) / 2) {
+      // Mała wartość niezerowa nie może zostać pokazana jako zero: zwiększamy precyzję.
+      let k = d + 1;
+      while (k < 9 && Number(abs.toFixed(k)) === 0) k++;
+      if (Number(abs.toFixed(k)) === 0) {
+        return x > 0 ? '<' + NBSP + '0,000000001' : '>' + NBSP + '-0,000000001';
+      }
+      digits = Math.min(k + 1, 9);
+      trim = true;
     }
-    let s = abs.toFixed(d);
+    const s = abs.toFixed(digits);
     const negative = x < 0 && parseFloat(s) !== 0;
-    let parts = s.split('.');
+    const parts = s.split('.');
     let intPart = parts[0];
     let frac = parts[1] || '';
-    if (o.trim) frac = frac.replace(/0+$/, '');
+    if (trim) frac = frac.replace(/0+$/, '');
     if (o.group !== false) intPart = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, NBSP);
     return (negative ? '-' : '') + intPart + (frac ? ',' + frac : '');
   }
 
+  /** Procent z adaptacyjną precyzją w pobliżu progów (0, 90, 100), by 100,02 nie wyglądało jak 100,0. */
+  function fmtPct(x, opts) {
+    if (typeof x !== 'number' || !isFinite(x)) return DASH;
+    let d = DEC.percent;
+    if (Math.abs(x) < 1e15) {
+      const near = function (dd) {
+        const r = Number(x.toFixed(dd));
+        return x !== r && PCT_BOUNDS.indexOf(r) !== -1;
+      };
+      while (near(d) && d < 6) d++;
+    }
+    return fmtNumber(x, d, Object.assign({ trim: d > DEC.percent }, opts || {}));
+  }
+
   function fmtPercent(x) {
-    const s = fmtNumber(x, DEC.percent);
+    const s = fmtPct(x);
     return s === DASH ? s : s + NBSP + '%';
+  }
+
+  /** Liczba miejsc po przecinku potrzebna, aby dwie bliskie, ale różne wartości (np. masa i udźwig) wyglądały różnie. */
+  function distinctDecimals(a, b, base) {
+    let d = base;
+    while (d < 6 && a !== b && Number(a.toFixed(d)) === Number(b.toFixed(d))) d++;
+    return d;
+  }
+
+  /** Skrócony zapis dużych liczb (osie i etykiety wykresu). */
+  function fmtCompact(x, d) {
+    if (typeof x !== 'number' || !isFinite(x)) return DASH;
+    const abs = Math.abs(x);
+    if (abs >= 1e12) return fmtNumber(x / 1e12, 1, { trim: true }) + NBSP + 'bln';
+    if (abs >= 1e9) return fmtNumber(x / 1e9, 1, { trim: true }) + NBSP + 'mld';
+    if (abs >= 1e6) return fmtNumber(x / 1e6, 1, { trim: true }) + NBSP + 'mln';
+    return fmtNumber(x, d == null ? 0 : d, { trim: true });
+  }
+
+  /** Dokładny zapis liczby (pełna precyzja, przecinek dziesiętny, bez wykładnika) — do CSV. */
+  function exactNumber(x) {
+    if (typeof x !== 'number' || !isFinite(x)) return DASH;
+    let s = String(x);
+    if (/e/i.test(s)) {
+      s = Math.abs(x) < 1 ? x.toFixed(20).replace(/0+$/, '').replace(/\.$/, '') : x.toFixed(0);
+    }
+    return s.replace('.', ',');
   }
 
   function shiftNom(n) {
@@ -127,19 +179,20 @@
   /** Podłoga odporna na szum zmiennoprzecinkowy (np. 2,9999999999999 → 3). */
   function stableFloor(x) {
     const r = Math.round(x);
-    if (Math.abs(x - r) <= Math.max(EPS, Math.abs(x) * 4e-15)) return r;
+    if (Math.abs(x - r) <= Math.abs(x) * REL_TOL) return r;
     return Math.floor(x);
   }
 
   /** Sufit odporny na szum (np. 3,0000000000001 → 3, a nie 4). */
   function stableCeil(x) {
     const r = Math.round(x);
-    if (Math.abs(x - r) <= Math.max(EPS, Math.abs(x) * 4e-15)) return r;
+    if (Math.abs(x - r) <= Math.abs(x) * REL_TOL) return r;
     return Math.ceil(x);
   }
 
-  function snapZero(x) {
-    return Math.abs(x) <= EPS ? 0 : x;
+  /** Zeruje różnicę będącą wyłącznie szumem względem wielkości odniesienia (tolerancja względna, nie bezwzględna). */
+  function snapZero(x, ref) {
+    return Math.abs(x) <= Math.abs(ref || 0) * 1e-12 ? 0 : x;
   }
 
   // ---------- walidacja ----------
@@ -287,7 +340,8 @@
     if (conv.cartonsPerDay == null) return null;
     const value = newMode === 'cartons_day' ? conv.cartonsPerDay : conv.piecesPerShift;
     if (!isFinite(value) || value < 0) return null;
-    return Math.round(value * 100) / 100;
+    // Bez zaokrąglania do kilku miejsc: tylko usunięcie szumu na 15. cyfrze znaczącej, aby powrót do pierwotnej jednostki był dokładny.
+    return Number(value.toPrecision(15));
   }
 
   // ---------- scenariusz dla N zmian ----------
@@ -302,8 +356,8 @@
     const exact = cartons / cartonsPerPallet;
     const full = stableFloor(exact);
     const whole = stableCeil(exact) === full; // wartość równa liczbie całkowitej z dokładnością do szumu
-    const fraction = whole ? 0 : Math.max(0, snapZero(exact - full));
-    const remainderCartons = whole ? 0 : Math.max(0, snapZero(cartons - full * cartonsPerPallet));
+    const fraction = whole ? 0 : Math.max(0, exact - full);
+    const remainderCartons = whole ? 0 : Math.max(0, cartons - full * cartonsPerPallet);
     return {
       exact: exact,
       full: full,
@@ -338,7 +392,7 @@
     if (v.maxCyclesPerMin != null) {
       row.loadPercent = (row.cyclesPerMin / v.maxCyclesPerMin) * 100;
       row.reservePercent = 100 - row.loadPercent;
-      row.missingCyclesPerMin = Math.max(0, snapZero(row.cyclesPerMin - v.maxCyclesPerMin));
+      row.missingCyclesPerMin = Math.max(0, snapZero(row.cyclesPerMin - v.maxCyclesPerMin, v.maxCyclesPerMin));
       row.status = capacityStatus(row.loadPercent, th);
     } else {
       row.loadPercent = null;
@@ -362,15 +416,30 @@
 
   // ---------- zalecenia ----------
 
-  function shortRowAdvice(row, payload) {
+  /** Minimalna liczba identycznych, równoległych stanowisk (przy idealnym podziale pracy), by obciążenie nie przekraczało 100%. */
+  function parallelStations(loadPercent) {
+    return Math.max(1, stableCeil(loadPercent / 100));
+  }
+
+  function shortRowAdvice(row, payload, rows) {
     let text;
     if (row.status === 'capacity_unchecked') {
       text = 'Limit wydajności nie sprawdzony — wymagane tempo ' + fmtNumber(row.cyclesPerMin, DEC.cycles) + ' cykli/min.';
     } else if (row.status === 'deficit') {
       const reduction = (1 - 100 / row.loadPercent) * 100;
-      text = 'Skróć cykl o ' + fmtPercent(reduction) + ' (brakuje ' + fmtNumber(row.missingCyclesPerMin, DEC.cycles) + ' cykli/min) albo dołóż zmianę.';
+      const later = rows.filter(function (r) { return r.available && r.shifts > row.shifts; });
+      const fix = later.find(function (r) { return r.status !== 'deficit'; });
+      let tail;
+      if (fix) {
+        tail = ' albo dołóż zmianę (przy ' + shiftLoc(fix.shifts) + ' obciążenie ' + fmtPercent(fix.loadPercent) + ').';
+      } else if (later.length) {
+        tail = ' — dołożenie zmian nie wystarczy; potrzebne min. ' + parallelStations(row.loadPercent) + ' równoległe stanowiska (idealny podział pracy).';
+      } else {
+        tail = ' — nie można dołożyć zmiany (limit 3 zmian i 24 h na dobę); potrzebne min. ' + parallelStations(row.loadPercent) + ' równoległe stanowiska (idealny podział pracy).';
+      }
+      text = 'Skróć cykl o ' + fmtPercent(reduction) + ' (brakuje ' + fmtNumber(row.missingCyclesPerMin, DEC.cycles) + ' cykli/min)' + (fix ? '' : '') + tail;
     } else if (row.status === 'borderline') {
-      text = 'Na granicy: zapas tylko ' + fmtNumber(row.reservePercent, DEC.percent) + '%, brak rezerwy na odchylenia.';
+      text = 'Na granicy: zapas tylko ' + fmtPercent(row.reservePercent) + '; ograniczona odporność na spadek OEE i dłuższe przestoje.';
     } else {
       text = payload.status === 'overload'
         ? 'Wydajność cykli wystarcza (zapas ' + fmtPercent(row.reservePercent) + ').'
@@ -427,27 +496,36 @@
         } else {
           action = 'speed_up';
           const last = avail[avail.length - 1];
-          const note = avail.length < 3 ? ' Kolejne zmiany są niedostępne z powodu limitu 24 h na dobę.' : '';
+          const stationsLast = parallelStations(last.loadPercent);
+          const stationsNow = parallelStations(cur.loadPercent);
+          const limitNote = last.shifts === cur.shifts
+            ? ' Nie można dołożyć kolejnej zmiany (limit 3 zmian i 24 h na dobę).'
+            : ' Dołożenie zmian nie wystarczy: nawet przy ' + shiftLoc(last.shifts) + ' obciążenie wynosi ' + fmtPercent(last.loadPercent) +
+              (avail.length < 3 ? ' (kolejne zmiany przekroczyłyby 24 h na dobę).' : '.');
+          recs.push({ tone: 'bad', text: limitNote.trim() });
           recs.push({
-            tone: 'bad',
-            text: 'Samo dołożenie zmian nie wystarczy: nawet przy ' + shiftLoc(last.shifts) + ' obciążenie wynosi ' + fmtPercent(last.loadPercent) + '.' + note +
-              ' Konieczne jest przyspieszenie stanowiska albo drugie stanowisko.',
+            tone: 'warn',
+            text: 'Opcja C — równoległe stanowiska: przy idealnym podziale pracy potrzeba co najmniej ' + stationsLast + ' identycznych stanowisk przy ' +
+              shiftLoc(last.shifts) + ' (przy ' + shiftLoc(cur.shifts) + ': ' + stationsNow + '). To dolna granica — łączną przepustowość, układ i udźwig sprawdź osobno.',
           });
-          text = 'Deficyt wydajności, którego nie usunie dołożenie zmian: przyspiesz stanowisko (cykl krótszy o ' +
-            fmtPercent(reduction) + ') albo dodaj drugie stanowisko.';
+          text = 'Deficyt wydajności, którego nie usunie dołożenie zmian: skróć cykl o ' + fmtPercent(reduction) +
+            ' albo dodaj równoległe stanowiska (min. ' + stationsLast + ' identyczne przy ' + shiftLoc(last.shifts) + ', idealny podział pracy).';
         }
       } else if (cur.status === 'borderline') {
         const needed = cur.cyclesPerMin / (th.borderlinePercent / 100);
         const speedUp = (needed / cap.maxCyclesPerMin - 1) * 100;
         const next = avail.find(function (r) { return r.shifts > cur.shifts && r.status === 'reserve'; });
         action = 'margin';
+        const reserveMin = (res.time.availableSec * cur.reservePercent) / 100 / 60;
+        const oeeCritical = (res.input.oeePercent * cur.loadPercent) / 100;
         text = 'Na granicy: obciążenie ' + fmtPercent(cur.loadPercent) + ', zapas tylko ' + fmtPercent(cur.reservePercent) +
-          '. Każdy dodatkowy przestój spowoduje deficyt.';
+          ' (ok. ' + fmtNumber(reserveMin, 1) + ' min czasu dostępnego na zmianę). Deficyt pojawi się, gdy OEE spadnie poniżej ok. ' +
+          fmtPercent(oeeCritical) + ' lub gdy dodatkowe straty przekroczą ten zapas czasu.';
         recs.push({ tone: 'warn', text: text });
         recs.push({
           tone: 'info',
-          text: 'Aby zejść poniżej progu ' + fmtPercent(th.borderlinePercent) + ', potrzebna wydajność stanowiska ok. ' +
-            fmtNumber(needed, DEC.cycles) + ' cykli/min (o ' + fmtPercent(speedUp) + ' więcej)' +
+          text: 'Aby zejść poniżej progu ' + fmtPercent(th.borderlinePercent) + ' (stan „Zapas mocy”), potrzebna wydajność stanowiska powyżej ' +
+            fmtNumber(needed, DEC.cycles) + ' cykli/min (więcej niż o ' + fmtPercent(speedUp) + ')' +
             (next ? ' albo praca na ' + shiftLoc(next.shifts) + ' (obciążenie ' + fmtPercent(next.loadPercent) + ').' : '.'),
         });
       } else {
@@ -477,8 +555,8 @@
         const kMax = stableFloor(pay.limitKg / res.input.cartonMassKg);
         recs.push({
           tone: 'bad',
-          text: 'Przeciążenie udźwigu: masa w jednym cyklu to ' + fmtNumber(pay.massPerCycleKg, DEC.kg) + ' kg przy limicie ' +
-            fmtNumber(pay.limitKg, DEC.kg) + ' kg (' + fmtPercent(pay.loadPercent) + ', nadwyżka ' + fmtNumber(pay.excessKg, DEC.kg) +
+          text: 'Przeciążenie udźwigu: masa w jednym cyklu to ' + fmtNumber(pay.massPerCycleKg, pay.decimals) + ' kg przy limicie ' +
+            fmtNumber(pay.limitKg, pay.decimals) + ' kg (' + fmtPercent(pay.loadPercent) + ', nadwyżka ' + fmtNumber(pay.excessKg, pay.decimals) +
             ' kg). Dołożenie zmiany tego nie rozwiąże — masa w cyklu nie zależy od liczby zmian.',
         });
         if (kMax >= 1) {
@@ -505,7 +583,7 @@
       } else {
         recs.push({
           tone: 'ok',
-          text: 'Udźwig w granicach: ' + fmtNumber(pay.massPerCycleKg, DEC.kg) + ' kg w cyklu przy limicie ' + fmtNumber(pay.limitKg, DEC.kg) +
+          text: 'Udźwig w granicach: ' + fmtNumber(pay.massPerCycleKg, pay.decimals) + ' kg w cyklu przy limicie ' + fmtNumber(pay.limitKg, pay.decimals) +
             ' kg (' + fmtPercent(pay.loadPercent) + ' udźwigu).',
         });
       }
@@ -518,8 +596,8 @@
 
     if (overloaded) {
       // Przeciążenie udźwigu ma pierwszeństwo: otwiera decyzję i zalecenia, a stanowisko nie jest uznane za gotowe.
-      const lead = 'Przeciążenie udźwigu: masa w cyklu ' + fmtNumber(pay.massPerCycleKg, DEC.kg) + ' kg przekracza udźwig ' +
-        fmtNumber(pay.limitKg, DEC.kg) + ' kg o ' + fmtNumber(pay.excessKg, DEC.kg) + ' kg — stanowisko nie jest gotowe do pracy, niezależnie od liczby zmian.';
+      const lead = 'Przeciążenie udźwigu: masa w cyklu ' + fmtNumber(pay.massPerCycleKg, pay.decimals) + ' kg przekracza udźwig ' +
+        fmtNumber(pay.limitKg, pay.decimals) + ' kg o ' + fmtNumber(pay.excessKg, pay.decimals) + ' kg — stanowisko nie jest gotowe do pracy, niezależnie od liczby zmian.';
       let tail = '';
       if (!cap.checked) tail = ' Wydajność cykli nie została sprawdzona.';
       else if (cur.status === 'deficit') tail = ' Dodatkowo występuje deficyt wydajności — ' + text.replace(/^[^:]+: /, '');
@@ -561,6 +639,7 @@
     const netSec = shiftSec - bufferSec;
     const availableSec = (netSec * v.oeePercent) / 100;
 
+    PCT_BOUNDS = [0, 100, th.borderlinePercent];
     const comparison = SHIFT_OPTIONS.map(function (n) {
       return scenarioFor(v, n, cartonsPerDay, availableSec, th, v.shifts);
     });
@@ -600,7 +679,9 @@
       payload.limitKg = v.maxLoadKg;
       payload.massPerCycleKg = v.cartonMassKg * v.cartonsPerCycle;
       payload.loadPercent = (payload.massPerCycleKg / payload.limitKg) * 100;
-      payload.excessKg = Math.max(0, snapZero(payload.massPerCycleKg - payload.limitKg));
+      payload.excessKg = Math.max(0, snapZero(payload.massPerCycleKg - payload.limitKg, payload.limitKg));
+      // Gdy masa i udźwig po zaokrągleniu wyglądałyby tak samo, pokazujemy więcej miejsc po przecinku.
+      payload.decimals = distinctDecimals(payload.massPerCycleKg, payload.limitKg, DEC.kg);
       payload.status = payload.loadPercent > 100 + PCT_EPS ? 'overload' : 'ok';
     } else {
       payload.status = 'unchecked';
@@ -659,7 +740,7 @@
     res.recommendations = advice.recommendations;
     comparison.forEach(function (r) {
       if (r.available) {
-        r.advice = shortRowAdvice(r, payload);
+        r.advice = shortRowAdvice(r, payload, comparison);
         r.payloadOverload = payload.status === 'overload';
         r.indicator = r.statusLabel + (r.payloadOverload ? ' + ' + STATUS.overload.label : '');
       } else {
@@ -682,6 +763,18 @@
     return 10 * exp;
   }
 
+  /** Podziałki osi: najwyżej 6 wartości (0 … ≤ axisMax) niezależnie od skali; twardy limit pętli. */
+  function chartTicks(axisMax) {
+    if (!(axisMax > 0) || !isFinite(axisMax)) return [0];
+    const raw = axisMax / 5;
+    const exp = Math.pow(10, Math.floor(Math.log10(raw)));
+    const m = raw / exp;
+    const step = (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * exp;
+    const ticks = [];
+    for (let i = 0; i <= 6 && i * step <= axisMax * (1 + 1e-9); i++) ticks.push(i * step);
+    return ticks;
+  }
+
   function chartModel(res) {
     if (!res || !res.valid) return null;
     const loadMode = res.capacity.checked;
@@ -698,9 +791,10 @@
     });
     const maxVal = bars.reduce(function (m, b) { return b.value != null && b.value > m ? b.value : m; }, 0);
     let axisMax;
-    if (loadMode) axisMax = Math.max(120, Math.ceil((maxVal * 1.1) / 20) * 20);
+    if (loadMode) axisMax = Math.max(120, maxVal * 1.1 < 1000 ? Math.ceil((maxVal * 1.1) / 20) * 20 : niceCeil(maxVal * 1.1));
     else axisMax = niceCeil(maxVal * 1.15);
     return {
+      ticks: chartTicks(axisMax),
       mode: loadMode ? 'load' : 'rate',
       title: loadMode
         ? 'Obciążenie stanowiska względem limitu wydajności (100%)'
@@ -731,9 +825,11 @@
     if (value === null || value === undefined) return '';
     let s;
     if (typeof value === 'number') {
-      s = fmtNumber(value, 4, { group: false, trim: true });
+      s = exactNumber(value); // liczba „goła” = wartość dokładna (pełna precyzja)
+    } else if (typeof value === 'object' && 'pct' in value) {
+      s = fmtPct(value.pct, { group: false, exact: true }); // jak na ekranie, z adaptacyjną precyzją przy progach
     } else if (typeof value === 'object' && 'n' in value) {
-      s = fmtNumber(value.n, value.d, { group: false, trim: !!value.trim });
+      s = fmtNumber(value.n, value.d, { group: false, trim: !!value.trim, exact: true }); // jak na ekranie
     } else {
       s = neutralizeFormula(String(value));
     }
@@ -744,6 +840,7 @@
   }
 
   const num = function (n, d, trim) { return { n: n, d: d, trim: !!trim }; };
+  const pctCell = function (p) { return { pct: p }; };
 
   function buildCsv(res) {
     if (!res || !res.valid) {
@@ -767,18 +864,19 @@
 
     const inRow = function (p, val, unit) { push(['Wejścia', p, val, unit || '']); };
     inRow('Jednostka celu produkcyjnego', modeInfo.label);
-    inRow('Cel produkcyjny', num(v.targetValue, DEC.count, true), modeInfo.unit);
-    inRow('Liczba sztuk w kartonie', num(v.piecesPerCarton, 0), 'szt./karton');
-    inRow('Liczba kartonów w warstwie', num(v.cartonsPerLayer, 0), 'kartonów/warstwa');
-    inRow('Liczba warstw na palecie', num(v.layersPerPallet, 0), 'warstw/paleta');
-    inRow('Liczba zmian', num(v.shifts, 0), 'zmian/dobę');
-    inRow('Efektywny czas pracy na zmianę', num(v.shiftHours, DEC.hours, true), 'h');
-    inRow('Zakładane OEE', num(v.oeePercent, DEC.percent, true), '%');
-    inRow('Bufor na przezbrojenia i mikroprzestoje', num(v.bufferMin, DEC.count, true), 'min/zmianę');
-    inRow('Liczba kartonów przenoszonych w jednym cyklu', num(v.cartonsPerCycle, 0), 'kartonów/cykl');
-    inRow('Maksymalna wydajność stanowiska', v.maxCyclesPerMin == null ? 'nie podano' : num(v.maxCyclesPerMin, DEC.cycles, true), v.maxCyclesPerMin == null ? '' : 'cykli/min');
-    inRow('Maksymalny udźwig stanowiska', v.maxLoadKg == null ? 'nie podano' : num(v.maxLoadKg, DEC.kg, true), v.maxLoadKg == null ? '' : 'kg');
-    inRow('Masa jednego kartonu', v.cartonMassKg == null ? 'nie podano' : num(v.cartonMassKg, DEC.kg, true), v.cartonMassKg == null ? '' : 'kg');
+    // Wejścia zapisujemy jako dokładne liczby (pełna precyzja), bez zaokrągleń ekranowych.
+    inRow('Cel produkcyjny', v.targetValue, modeInfo.unit);
+    inRow('Liczba sztuk w kartonie', v.piecesPerCarton, 'szt./karton');
+    inRow('Liczba kartonów w warstwie', v.cartonsPerLayer, 'kartonów/warstwa');
+    inRow('Liczba warstw na palecie', v.layersPerPallet, 'warstw/paleta');
+    inRow('Liczba zmian', v.shifts, 'zmian/dobę');
+    inRow('Efektywny czas pracy na zmianę', v.shiftHours, 'h');
+    inRow('Zakładane OEE', v.oeePercent, '%');
+    inRow('Bufor na przezbrojenia i mikroprzestoje', v.bufferMin, 'min/zmianę');
+    inRow('Liczba kartonów przenoszonych w jednym cyklu', v.cartonsPerCycle, 'kartonów/cykl');
+    inRow('Maksymalna wydajność stanowiska', v.maxCyclesPerMin == null ? 'nie podano' : v.maxCyclesPerMin, v.maxCyclesPerMin == null ? '' : 'cykli/min');
+    inRow('Maksymalny udźwig stanowiska', v.maxLoadKg == null ? 'nie podano' : v.maxLoadKg, v.maxLoadKg == null ? '' : 'kg');
+    inRow('Masa jednego kartonu', v.cartonMassKg == null ? 'nie podano' : v.cartonMassKg, v.cartonMassKg == null ? '' : 'kg');
 
     const out = function (p, val, unit) { push(['Wyniki', p, val, unit || '']); };
     out('Sztuki na zmianę', num(c.piecesPerShift, DEC.count, true), 'szt./zmianę');
@@ -799,18 +897,18 @@
     out('Pełne palety na dobę', num(res.pallets.perDay.full, 0), 'palet');
     out('Ułamek palety na dobę', num(res.pallets.perDay.fraction, DEC.pallets), 'palety');
     out('Pozostałe kartony na dobę', num(res.pallets.perDay.remainderCartons, DEC.count, true), 'kartonów');
-    out('Obciążenie stanowiska', cap.checked ? num(cap.loadPercent, DEC.percent) : notChecked, cap.checked ? '%' : '');
-    out('Zapas (+) / deficyt (−) wydajności', cap.checked ? num(cap.reservePercent, DEC.percent) : notChecked, cap.checked ? '%' : '');
+    out('Obciążenie stanowiska', cap.checked ? pctCell(cap.loadPercent) : notChecked, cap.checked ? '%' : '');
+    out('Zapas (+) / deficyt (−) wydajności', cap.checked ? pctCell(cap.reservePercent) : notChecked, cap.checked ? '%' : '');
     out('Brakujące cykle na minutę', cap.checked ? num(cap.missingCyclesPerMin, DEC.cycles) : notChecked, cap.checked ? 'cykli/min' : '');
-    out('Masa w jednym cyklu', pay.checked ? num(pay.massPerCycleKg, DEC.kg) : notChecked, pay.checked ? 'kg' : '');
-    out('Wykorzystanie udźwigu', pay.checked ? num(pay.loadPercent, DEC.percent) : notChecked, pay.checked ? '%' : '');
+    out('Masa w jednym cyklu', pay.checked ? num(pay.massPerCycleKg, pay.decimals) : notChecked, pay.checked ? 'kg' : '');
+    out('Wykorzystanie udźwigu', pay.checked ? pctCell(pay.loadPercent) : notChecked, pay.checked ? '%' : '');
     out('Wskaźniki', res.statuses.map(function (s) { return s.label; }).join(', '));
     out('Wąskie gardło', res.bottleneck.label);
     out('Decyzja główna', res.decision.text);
     if (res.decision.payloadNote) out('Uwaga o udźwigu', res.decision.payloadNote);
 
     push([]);
-    push(['Porównanie 1 vs 2 vs 3 zmiany — ten sam cel dobowy (' + fmtNumber(c.cartonsPerDay, DEC.count, { group: false, trim: true }) + ' kartonów/dobę) rozłożony równo na zmiany']);
+    push(['Porównanie 1 vs 2 vs 3 zmiany — ten sam cel dobowy (' + fmtNumber(c.cartonsPerDay, DEC.count, { group: false, trim: true, exact: true }) + ' kartonów/dobę) rozłożony równo na zmiany']);
     push([
       'Liczba zmian', 'Dostępność', 'Takt [s/karton]', 'Kartony/min', 'Cykle/min', 'Kartony na zmianę', 'Palety na zmianę',
       'Obciążenie [%]', 'Zapas (+) / deficyt (−) [%]', 'Wskaźnik', 'Rekomendacja',
@@ -828,8 +926,8 @@
         num(r.cyclesPerMin, DEC.cycles),
         num(r.cartonsPerShift, DEC.count, true),
         num(r.palletsPerShift, DEC.pallets),
-        r.loadPercent == null ? notChecked : num(r.loadPercent, DEC.percent),
-        r.reservePercent == null ? notChecked : num(r.reservePercent, DEC.percent),
+        r.loadPercent == null ? notChecked : pctCell(r.loadPercent),
+        r.reservePercent == null ? notChecked : pctCell(r.reservePercent),
         r.indicator,
         r.advice,
       ]);
@@ -856,6 +954,10 @@
     TARGET_MODES: TARGET_MODES,
     DEFAULT_THRESHOLDS: DEFAULT_THRESHOLDS,
     parseNumber: parseNumber,
+    chartTicks: chartTicks,
+    fmtPct: fmtPct,
+    fmtCompact: fmtCompact,
+    exactNumber: exactNumber,
     stableFloor: stableFloor,
     stableCeil: stableCeil,
     validateInput: validateInput,
