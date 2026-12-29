@@ -1,0 +1,31 @@
+{
+  "app": {
+    "title": "Kalkulator taktu linii i obłożenia zmianowego",
+    "tagline": "Takt, wydajność pakowania i paletyzacji oraz decyzja: przyspieszyć linię czy dołożyć zmianę"
+  },
+  "defaults": {
+    "targetMode": "cartons_day",
+    "targetValue": 5000,
+    "piecesPerCarton": 12,
+    "cartonsPerLayer": 8,
+    "layersPerPallet": 6,
+    "shifts": 1,
+    "shiftHours": 7.5,
+    "oeePercent": 80,
+    "bufferMin": 40,
+    "maxCyclesPerMin": 6.5,
+    "cartonsPerCycle": 2,
+    "maxLoadKg": 25,
+    "cartonMassKg": 10.5
+  },
+  "thresholds": {
+    "borderlinePercent": 90
+  },
+  "texts": {
+    "footer": [
+      "Model jest uproszczony: zakłada równomierny przepływ w czasie dostępnym i stałe OEE. Wyniki mają charakter orientacyjny i nie zastępują pomiaru na linii.",
+      "Bufor na przezbrojenia i mikroprzestoje obejmuje tylko straty, których nie uwzględniono już w OEE — w przeciwnym razie straty byłyby liczone podwójnie.",
+      "Wszystkie obliczenia wykonywane są lokalnie w przeglądarce; dane nie są wysyłane do sieci."
+    ]
+  }
+}
